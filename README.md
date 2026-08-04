@@ -1,5 +1,5 @@
 # Verdict
-
+See : https://dashboard.render.com/web/srv-d9p6q9fqj5pc73dj8r1g/deploys/dep-d9p6q9vqj5pc73dj8rjg?r=2026-08-04%4022%3A51%3A23%7E2026-08-04%4022%3A54%3A39
 An LLM agent that turns a raw A/B test dataset into a PM-ready executive
 summary — and then checks its own summary against the numbers that actually
 came out of the statistics, so it can't quietly make something up.
