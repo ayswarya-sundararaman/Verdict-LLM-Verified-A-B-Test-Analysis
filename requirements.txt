@@ -1,0 +1,13 @@
+anthropic>=0.120
+scipy>=1.11
+numpy>=1.26
+pandas>=2.0
+python-dotenv>=1.0
+pytest>=8.0
+mcp>=1.0
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+ollama>=0.4
+groq>=0.11

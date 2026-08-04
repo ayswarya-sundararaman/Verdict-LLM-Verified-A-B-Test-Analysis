@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Verdict — A/B Test Instrument Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="panel-frame">
+
+    <header class="panel-header">
+      <div class="header-text">
+        <div class="eyebrow">Verdict · Live Reading</div>
+        <h1 id="experiment-name">Loading experiment…</h1>
+        <div class="subeyebrow"><span id="row-count">—</span> rows recorded · every reading below is traced to a tool call</div>
+      </div>
+      <div class="seal-slot" id="seal-slot" aria-hidden="true"></div>
+    </header>
+
+    <div class="status-strip" id="srm-strip">
+      <span class="led" id="srm-led"></span>
+      <span id="srm-text">Checking sample ratio…</span>
+    </div>
+
+    <section class="gauge-grid">
+      <article class="gauge-card" id="card-conversion">
+        <h2>Conversion Rate</h2>
+        <div class="gauge-compare" id="conversion-compare"></div>
+        <div class="gauge-readout" id="conversion-readout">—</div>
+        <div class="gauge-sub" id="conversion-sub">—</div>
+      </article>
+
+      <article class="gauge-card" id="card-revenue">
+        <h2>Revenue / User</h2>
+        <div class="gauge-compare" id="revenue-compare"></div>
+        <div class="gauge-readout" id="revenue-readout">—</div>
+        <div class="gauge-sub" id="revenue-sub">—</div>
+      </article>
+
+      <article class="gauge-card" id="card-cohort">
+        <h2>Lift by Cohort</h2>
+        <svg id="cohort-chart" viewBox="0 0 320 160" preserveAspectRatio="xMidYMid meet"></svg>
+      </article>
+    </section>
+
+    <section class="recommendation" id="recommendation">
+      <div class="rec-label">Recommendation</div>
+      <div class="rec-value" id="rec-value">—</div>
+    </section>
+
+    <section class="lower-grid">
+      <article class="ledger-card">
+        <h2>Verification Ledger</h2>
+        <ul id="ledger-list" class="ledger-list"></ul>
+        <div class="guardrail-line" id="guardrail-line">—</div>
+      </article>
+
+      <article class="summary-card">
+        <h2>Field Notes <span class="mode-badge" id="mode-badge">—</span></h2>
+        <p id="narrative-text">Loading summary…</p>
+      </article>
+    </section>
+
+    <section class="chat-card">
+      <h2>Ask the Assistant <span class="mode-badge" id="chat-mode-badge">—</span></h2>
+      <div class="chat-messages" id="chat-messages"></div>
+      <div class="chat-suggestions" id="chat-suggestions"></div>
+      <form id="chat-form" class="chat-input-row">
+        <input
+          id="chat-input"
+          type="text"
+          placeholder="Ask a follow-up — e.g. is the lift consistent across cohorts?"
+          autocomplete="off"
+          maxlength="500"
+        />
+        <button type="submit" id="chat-send-btn">Ask</button>
+      </form>
+    </section>
+
+    <footer class="panel-footer">
+      <button id="simulate-btn">Simulate 50 new signups</button>
+      <button id="refresh-btn" class="secondary">Recompute now</button>
+      <span class="live-indicator"><span class="led good pulsing"></span>Auto-updating</span>
+      <span id="footer-status" class="footer-status"></span>
+    </footer>
+
+  </div>
+
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>
