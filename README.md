@@ -1,313 +1,138 @@
 # Verdict
-See : [https://dashboard.render.com/web/srv-d9p6q9fqj5pc73dj8r1g/deploys/dep-d9p6q9vqj5pc73dj8rjg?r=2026-08-04%4022%3A51%3A23%7E2026-08-04%4022%3A54%3A39](https://verdict-llm-verified-a-b-test-analysis.onrender.com/)
 
-An LLM agent that turns a raw A/B test dataset into a PM-ready executive
-summary — and then checks its own summary against the numbers that actually
-came out of the statistics, so it can't quietly make something up.
+**An LLM agent for A/B test read-outs that verifies its own numbers before you ever have to.**
 
-Built to close a specific gap: a product-analytics pipeline (significance
-testing, sample ratio mismatch checks, minimum detectable effect, cohort
-segmentation) wired to an LLM through real tool-calling, with a guardrail
-layer, a live database-backed dashboard, and an MCP server on top — not
-just a prompt-and-hope wrapper.
+Most "LLM + analytics" tools either let a model free-associate over your experiment data and hope the numbers it states are right, or run the statistics separately and paste an LLM-written paragraph on top with no link between the two. Verdict closes that gap: the model is only allowed to state numbers it got from a real tool call, and a guardrail layer checks its final answer against those tool results before it ever reaches you.
+
+Built around one experiment: a checkout flow redesign, control vs. treatment, measured on conversion rate and revenue per user.
+
+---
 
 ## Why this exists
 
-Most "LLM + analytics" demos either (a) let the model free-associate over a
-CSV and hope the numbers it says are right, or (b) do the stats separately
-and paste an LLM-written paragraph on top with no link between the two. This
-project forces the connection: **the LLM is only allowed to state numbers it
-got from a tool call**, and a guardrail step verifies that after the fact.
+The single biggest risk of using an LLM to summarize data is that it sounds equally confident whether it's right or making something up. Verdict is built around one rule, enforced in code rather than just asked for in a prompt: **every specific number in an AI-generated answer must trace back to an actual statistical calculation.** If it doesn't, the guardrail flags it — visibly, not silently.
+
+## What it verifies
+
+1. **Data quality, first** — a Sample Ratio Mismatch (SRM) check confirms the control/treatment split is what it should be. If assignment itself is broken, every downstream number is suspect, so this runs before anything else, in both the executive summary and the chat assistant's system prompt.
+2. **The AI's own claims** — after the model writes an answer (the executive summary, or a chat response), every number in that text gets extracted and checked against a ledger of real tool-call results. A number that doesn't trace to anything real gets flagged as **unverified**, not silently accepted.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[Experiment CSV<br/>or synthetic generator] --> B[Toolbox<br/>stats_engine.py]
-    B <--> C[Claude agent loop<br/>tool-calling]
-    C --> D[Narrative summary]
+    A[Experiment data<br/>DB or CSV] --> B[Toolbox<br/>stats_engine.py]
+    B <--> C[LLM agent<br/>tool-calling loop]
+    C --> D[Narrative / chat answer]
     B -.ground truth ledger.-> E[Guardrail check<br/>guardrails.py]
     D --> E
-    E --> F[Markdown report]
+    E --> F[Dashboard / CLI report]
     B --> G[MCP server<br/>same tools, any MCP client]
 ```
 
-1. **`stats_engine.py`** — pure, unit-tested stats: two-proportion z-test,
-   Welch's t-test, sample ratio mismatch (chi-square), minimum detectable
-   effect, cohort breakdown. No LLM code in here at all.
-2. **`tools.py`** — wraps those functions as Anthropic tool-use schemas, and
-   logs every call + result to a `ledger` (the ground truth).
-3. **`agent.py`** — the agentic loop. System prompt forbids Claude from
-   stating a number it didn't get from a tool. Runs live against the API,
-   or via `--demo` with a scripted tool sequence (no API key needed).
-4. **`guardrails.py`** — after the narrative is generated, extracts every
-   number in it and checks it's traceable to the ledger within tolerance,
-   plus a couple of domain policy checks (e.g. don't say "ship" when SRM
-   was detected).
-5. **`mcp_server.py`** — the same five tools, exposed as an MCP server so
-   they're usable from Claude Desktop, Claude Code, or any other MCP client
-   — not just this repo's own CLI.
+| Layer | File(s) | What it does |
+|---|---|---|
+| Statistics | `src/stats_engine.py` | Two-proportion z-test, Welch's t-test, SRM chi-square check, minimum detectable effect, cohort breakdown. Pure functions, no LLM, fully unit-tested. |
+| Tools | `src/tools.py` | Wraps the stats as LLM tool schemas; logs every call + result to a ledger — the ground truth the guardrail checks against. |
+| Executive summary agent | `src/agent.py` | Multi-turn tool-calling loop producing a PM-ready summary. Live (Claude API) or free scripted `--demo` mode. |
+| Chat assistant | `src/chat_agent.py`, `src/groq_chat_agent.py`, `src/ollama_chat_agent.py` | Free-form follow-up Q&A, same tools called on demand. Three interchangeable backends — see below. |
+| Guardrails | `src/guardrails.py` | Extracts every number from an LLM answer, checks it against the ledger, flags unverified claims and policy violations (e.g. recommending "ship" despite a detected SRM). |
+| Database | `src/db.py` | SQLite by default, Postgres via `DATABASE_URL` — same code either way. Append-only events table. |
+| Dashboard | `webapp/` | FastAPI + custom HTML/CSS/JS. Live metrics, cohort chart, verification seal, chat panel, auto-refreshing. |
+| MCP server | `src/mcp_server.py` | Same five tools, usable from Claude Desktop, Claude Code, or any MCP client — not just this app. |
+
+## Choosing a chat provider
+
+| Provider | Cost | Speed | Works when deployed? | Tool-calling reliability |
+|---|---|---|---|---|
+| `anthropic` | Paid per question | Fast | Yes | Best |
+| `groq` | Free | Fast | Yes | Good (occasional retryable quirk, handled automatically) |
+| `ollama` | Free | Slow (your hardware) | **No — local only** | Weaker, model-dependent |
+
+Set with one env var: `CHAT_PROVIDER=anthropic|groq|ollama`. Full setup for each is in the sections below.
 
 ## Quickstart
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
-# No API key needed — runs a scripted tool sequence through the real
-# stats engine and guardrail check:
+# No API key needed — free scripted narrative through the real stats engine:
 python cli.py --demo
 
-# Simulate a broken experiment (sample ratio mismatch) and watch the
-# guardrail catch it:
+# Simulate a broken experiment and watch the guardrail catch it:
 python cli.py --demo --srm-bias 0.15
 
-# With a real Anthropic API key (put it in .env, see .env.example):
-python cli.py
+# Run the dashboard:
+uvicorn webapp.main:app --reload --port 8000
+# → http://127.0.0.1:8000
 
-# Bring your own experiment export:
-python cli.py --data path/to/experiment.csv --demo
-
-# Run the test suite:
+# Run the tests:
 pytest tests/ -v
 ```
 
-## Testing the LLM agent
+## The dashboard
 
-There are two different things worth testing here, and they need different
-approaches:
+`webapp/` is a live, database-backed dashboard, not a static report:
 
-**1. The agent's control flow (`run_agent`'s loop logic) — mocked, free, in CI.**
-`tests/test_agent.py` fakes `anthropic.Anthropic` so `messages.create()`
-returns a scripted sequence of responses (tool_use, tool_use, end_turn). This
-pins down the stuff that's actually your code's responsibility and easy to
-silently break: does it call tools when told to, log them to the ledger, stop
-on `end_turn`, and not loop forever if the model never stops calling tools.
-No API key, no cost, runs every time with `pytest tests/`.
-
-```bash
-pytest tests/test_agent.py -v
-```
-
-**2. Whether the real model's output is any good — a live smoke test, run
-deliberately.** Mocks can't tell you if Claude actually follows the system
-prompt's rules against a live model. For that:
-
-```bash
-python cli.py                # uses ANTHROPIC_API_KEY from .env
-cat sample_output/report.md  # check the "Guardrail Check" section
-```
-
-The guardrail check *is* your live eval — if it says PASSED, every number in
-that run's narrative traced back to a real tool result. Run it a handful of
-times (data changes each run) and watch for:
-- Guardrail failures (unverified numbers, or an SRM/"ship" contradiction)
-- Whether it actually calls `check_sample_ratio_mismatch` first, as instructed
-- Whether it calls `compute_minimum_detectable_effect` when a metric isn't
-  significant, instead of just calling it "no effect"
-
-If you want a repeatable live eval instead of eyeballing it, loop `cli.py`
-over a few fixed seeds/`--srm-bias` values, save the `Guardrail Check` line
-from each report, and track pass rate over time — cheap way to catch a
-prompt or model change silently degrading the summaries.
-
-## Sample output
-
-```
-Sample ratio check passed (observed split 0.5).
-Conversion rate moved from 8.14% to 9.28% (+14.00% relative), a
-statistically significant change (p=0.04324).
-Revenue per user moved from $3.37 to $4.13 (+22.54% relative), a
-statistically significant change (p=0.00409).
-Cohort breakdown shows relative lift ranging from +4.7% to +21.7%
-across 4 signup cohorts.
-
-Recommendation: Ship — conversion lift is significant and positive.
-
-## Guardrail Check
-PASSED — all 12 numeric claims in the summary trace back to a tool result.
-```
-
-Full reports (including the broken-experiment / SRM case) are in
-`sample_output/`.
-
-## Dashboard
-
-A live web dashboard (`webapp/`) — FastAPI backend, no-framework HTML/JS
-frontend — backed by a real database instead of a static CSV. New rows
-trigger an immediate recompute, and any open browser tab picks up the
-change on its own (polls every 8s), so it behaves like a live instrument,
-not a one-time report.
-
-```bash
-uvicorn webapp.main:app --reload --port 8000
-# open http://127.0.0.1:8000
-```
-
-First run creates `data/experiment.db` (SQLite) and seeds it with 5,000
-starter rows so the dashboard isn't blank. From there:
-- The **"Simulate 50 new signups"** button inserts synthetic rows and
-  recomputes immediately — watch the numbers move.
-- `POST /api/events` inserts one real row (e.g. wire this to your app's
-  actual signup/purchase event) and recomputes on the spot:
-  ```bash
-  curl -X POST localhost:8000/api/events \
-    -H "Content-Type: application/json" \
-    -d '{"group": "treatment", "converted": 1, "revenue": 55.50}'
-  ```
-- `POST /api/events/simulate?n=200` does the same in bulk, for load-testing
-  or demoing the live-update behavior without a UI.
-
-**Database:** defaults to local SQLite, zero setup. Point `DATABASE_URL` at
-a real Postgres instance (e.g. [Neon](https://neon.com), which has a
-permanent free tier) to persist data across restarts/redeploys instead of
-losing it on an ephemeral host disk:
-```bash
-DATABASE_URL=postgresql://user:pass@host/dbname uvicorn webapp.main:app
-```
-Same code either way — it's plain SQLAlchemy Core (`src/db.py`), not
-SQLite-specific.
-
-It also shows a verification seal driven by the same guardrail check from
-the CLI, and the live-LLM narrative path is deliberately gated behind an
-admin token — see `DEPLOY.md` before exposing this publicly, especially if
-you set `ANTHROPIC_API_KEY`.
-
-### AI assistant (chat)
-
-An "Ask the Assistant" panel lets a visitor ask free-form follow-up
-questions about the current data — same five tools as the executive
-summary, called on demand instead of in a fixed sequence, so it can answer
-things the one-shot narrative never ran (a different cohort cut, a power
-calculation at a hypothetical sample size, a decomposition of where a
-revenue lift is coming from). Every answer is guardrail-checked the same
-way the summary is.
-
-This is the one feature in the project that costs real money per use once
-`ANTHROPIC_API_KEY` is set on a public deployment — each question is a live
-API call, unlike everything else here which defaults to free. Two
-safeguards are built in:
-- `GET /api/chat/status` reports whether it's actually configured, so the
-  frontend disables the input instead of silently failing.
-- A per-IP rate limit (`CHAT_RATE_LIMIT_PER_10MIN`, default 8 questions per
-  10 minutes) — this endpoint is deliberately **not** behind the admin
-  token like `/api/refresh?live=true` is, since real visitors are supposed
-  to use it. The rate limit is the actual safeguard here, not a secret.
-
-Without `ANTHROPIC_API_KEY` set, the panel stays visible but explains
-itself and doesn't accept questions — nothing breaks, it just costs
-nothing.
-
-### Local, zero-cost chat (Ollama)
-
-Don't want to spend anything at all, ever, and don't mind it running only on
-your own machine? Run the assistant against a model on your own hardware —
-same tools, same guardrail check, genuinely $0:
-
-1. Install [Ollama](https://ollama.com) (Mac/Windows/Linux app or CLI).
-2. Pull a tool-calling-capable model — `qwen3` is the default this project
-   expects. If it's slow on your machine (local reasoning models can be —
-   see "Choosing a chat provider" below), a smaller tag is faster:
-   ```bash
-   ollama pull qwen3        # or: ollama pull qwen3:4b
-   ```
-3. In `.env`, set `CHAT_PROVIDER=ollama` (and `OLLAMA_MODEL=qwen3:4b` if you
-   used the smaller tag).
-4. Make sure Ollama is running (open the app, or `ollama serve`), then start
-   the dashboard as usual.
-
-**Important:** this only works when you're running the dashboard yourself.
-Ollama talks to `localhost:11434` — a deployed server has no way to reach
-your laptop, so `CHAT_PROVIDER=ollama` on a public deployment will just show
-"can't reach Ollama" to every visitor. Use `groq` (below) for a deployed
-dashboard instead.
+- **Seeded automatically** on first run (SQLite by default, `data/experiment.db`)
+- **"Simulate new signups"** button inserts synthetic events and recomputes everything immediately
+- **Auto-refreshing** — polls every 8s, so any open tab picks up new data without a manual reload
+- **Verification seal** — green/red badge showing whether the current summary's numbers all traced back to real tool results
+- **Ask the Assistant** — chat panel for follow-up questions, guardrail-checked the same way
 
 ### Free, cloud-hosted chat (Groq) — recommended for a deployed dashboard
 
-Groq gives you a real cloud API, free, no credit card, and fast — this is
-the one that actually works once you deploy, unlike Ollama.
+```
+CHAT_PROVIDER=groq
+GROQ_API_KEY=gsk_...   # free at console.groq.com, no card
+```
 
-1. Sign up at [console.groq.com](https://console.groq.com) (no card needed).
-2. Create an API key.
-3. In `.env`:
-   ```
-   CHAT_PROVIDER=groq
-   GROQ_API_KEY=gsk_...
-   ```
-4. Restart the dashboard — badge should read **groq · free**.
+### Local, zero-network chat (Ollama)
 
-Free tier is generous enough for a low-traffic dashboard (30 requests/min,
-thousands/day) but is still a shared rate limit — if you deploy this
-publicly and it gets real traffic, you could hit it. The `/api/chat` rate
-limiter in this project protects you either way.
+```
+CHAT_PROVIDER=ollama
+OLLAMA_MODEL=qwen3      # ollama pull qwen3 first
+```
+Only works when you're running the dashboard yourself — Ollama talks to `localhost`, which a deployed server can't reach.
 
-### Choosing a chat provider
+### Live Claude chat
 
-| | Cost | Speed | Works when deployed? | Tool-calling reliability |
-|---|---|---|---|---|
-| `anthropic` | Paid per question | Fast | Yes | Best |
-| `groq` | Free | Fast | Yes | Good |
-| `ollama` | Free | Slow (your hardware) | **No — local only** | Weaker, model-dependent |
+```
+CHAT_PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...
+```
+Costs money per question — the safe default is to leave this unset, which keeps the dashboard's executive summary on free demo mode with the chat panel visible but inert.
 
-If you're deploying this for anyone to use, `groq` is the practical free
-default. Keep `ollama` for offline/local development where you want zero
-network calls at all.
+## Deployment
 
-To actually get a URL other people can open, see **`DEPLOY.md`** (Render /
-Railway / Fly.io, all have free tiers, all pick up the included `Dockerfile`
-automatically).
+See **`DEPLOY.md`** for the full walkthrough — Render, Railway, or Fly.io, all free-tier, all auto-detect the included `Dockerfile`. Covers protecting your API costs (`DASHBOARD_ADMIN_TOKEN` gating the paid live-refresh path) and getting persistent storage (Neon's permanent free Postgres tier, since Render's own free disk is ephemeral).
 
 ## MCP server
 
 ```bash
-python -m src.mcp_server --data sample_output/synthetic_experiment.csv
+python -m src.mcp_server --data path/to/experiment.csv
+```
+Point any MCP client at it — Claude Desktop config example in `DEPLOY.md`.
+
+## Testing
+
+31 tests, all mocked — no real API calls, no Ollama install, no cost to run:
+
+```bash
+pytest tests/ -v
 ```
 
-Point a client at it, e.g. Claude Desktop's `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "verdict": {
-      "command": "python",
-      "args": ["-m", "src.mcp_server", "--data", "/absolute/path/to/experiment.csv"],
-      "cwd": "/absolute/path/to/verdict"
-    }
-  }
-}
-```
+Covers the stats engine, the guardrail logic (including a deliberately hallucinated-number case and an SRM-but-recommends-ship policy violation case), and all three chat backends — including retry behavior for Groq's known intermittent malformed-tool-call quirk.
 
 ## What this demonstrates
 
-- **Statistical rigor**: z-tests, t-tests, power/MDE, SRM detection, cohort
-  cuts — the checks a real experimentation platform runs, not just a
-  `scipy.stats.ttest_ind` call.
-- **LLM tool-calling / agentic loops**: multi-turn Claude API tool use with
-  a real stop condition and tool-result feedback loop.
-- **Guardrails**: a concrete, inspectable check against LLM hallucination
-  in a numeric-reporting context — the failure mode that matters most in
-  analytics.
-- **MCP**: the analysis tools exposed as an MCP server, not just consumed
-  through one.
-- **API/service design**: the same stats+guardrail pipeline reused behind a
-  FastAPI service (`webapp/`), containerized, with a deliberate cost-control
-  decision (cached compute, gated live-LLM endpoint, rate-limited chat)
-  rather than naively calling a paid API per page view or per question.
-- **Conversational tool-calling**: a chat layer (`src/chat_agent.py`) that
-  answers arbitrary follow-up questions by calling the same tools on demand
-  — the harder, more realistic version of tool-calling than a fixed
-  five-step sequence.
-- **Engineering hygiene**: pure functions separated from LLM orchestration,
-  pytest coverage on the stats engine and guardrails, a demo mode that
-  doesn't require credentials to evaluate.
+- **Statistical rigor** — z-tests, t-tests, power/MDE, SRM detection, cohort cuts — the checks a real experimentation platform runs, not a single `scipy.stats.ttest_ind` call.
+- **LLM tool-calling / agentic loops** — multi-turn tool use with a real stop condition, tool-result feedback, and provider-agnostic design (Anthropic, Groq, Ollama behind one interface).
+- **Guardrails against hallucination** — a concrete, inspectable check in the exact context where it matters most: numeric claims that drive a real decision.
+- **MCP** — tools exposed as a server, not just consumed through one.
+- **API/service design** — cached compute, a rate-limited chat endpoint, a cost-gated live-LLM path, containerized and deployed — not naive per-request paid API calls.
 
-## Notes / next steps
+## Notes
 
-- `agent.py` uses `claude-sonnet-5` — check
-  [docs.claude.com](https://docs.claude.com/en/docs/about-claude/models)
-  for the current model lineup before running live.
-- The guardrail's number-matching is intentionally simple (regex +
-  tolerance matching against a flattened ledger) — good enough to catch
-  invented statistics, not a general-purpose hallucination detector.
-- Natural extensions: sequential/always-valid testing instead of a single
-  fixed-horizon test, novelty-effect detection over time (not just across
-  cohorts), Slack delivery of the report via the MCP server.
+- Data is synthetic (`src/data_gen.py` bakes in a known ~12% conversion lift and 5% revenue lift so there's a real effect to detect). Point `--data` or `EXPERIMENT_CSV` at a real export and the same pipeline runs on real numbers.
+- Model names (`claude-sonnet-5`, `llama-3.3-70b-versatile`) may drift — check current options at [docs.claude.com](https://docs.claude.com) and [console.groq.com](https://console.groq.com) before relying on this in production.
