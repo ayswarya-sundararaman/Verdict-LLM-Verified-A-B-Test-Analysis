@@ -47,7 +47,7 @@ load_dotenv()
 
 APP_DIR = Path(__file__).resolve().parent
 ADMIN_TOKEN = os.environ.get("DASHBOARD_ADMIN_TOKEN")  # unset = refresh is open (local dev)
-EXPERIMENT_NAME = os.environ.get("EXPERIMENT_NAME", "checkout-redesign-v2")
+EXPERIMENT_NAME = os.environ.get("EXPERIMENT_NAME", "Checkout Redesign — A/B Test Results")
 CHAT_PROVIDER = os.environ.get("CHAT_PROVIDER", "anthropic").lower()  # "anthropic" | "ollama" | "groq"
 
 app = FastAPI(title="Verdict")
